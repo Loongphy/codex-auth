@@ -874,8 +874,9 @@ test "Scenario: Given daemon-aware switching then automatic restart preserves se
                 .exited => |code| try std.testing.expectEqual(@as(u8, if (case.fail) 1 else 0), code),
                 else => return error.TestUnexpectedResult,
             }
-            if (case.fail) try std.testing.expect(std.mem.find(u8, result.stderr, "daemon restart failed") != null);
-            if (case.no_restart) try std.testing.expect(std.mem.find(u8, result.stderr, "may still use cached credentials") != null);
+            if (case.fail) try std.testing.expect(std.mem.find(u8, result.stderr, "Codex daemon restart failed") != null);
+            if (case.no_restart) try std.testing.expect(std.mem.find(u8, result.stderr, "still using the previous credentials") != null);
+            if (!case.fail and !case.no_restart) try std.testing.expectEqualStrings("", result.stderr);
             if (case.json) {
                 var parsed = try std.json.parseFromSlice(std.json.Value, gpa, result.stdout, .{});
                 defer parsed.deinit();
@@ -913,9 +914,9 @@ test "Scenario: Given a reload-capable daemon then a plain switch applies creden
     const project_root = try projectRootAlloc(gpa);
     defer gpa.free(project_root);
     try buildCliBinary(gpa, project_root);
-    const cases = [_]struct { body: []const u8, fragment: []const u8 }{
-        .{ .body = fake_daemon.reload_changed, .fragment = "reloaded the new credentials without a restart" },
-        .{ .body = fake_daemon.reload_busy, .fragment = "deferred the reload" },
+    const cases = [_]struct { body: []const u8, fragment: ?[]const u8 }{
+        .{ .body = fake_daemon.reload_changed, .fragment = null },
+        .{ .body = fake_daemon.reload_busy, .fragment = "Codex daemon reload deferred while a turn is running. Run `codex app-server daemon restart` to apply now." },
     };
     for (cases) |case| {
         var tmp = fs.tmpDir(.{});
@@ -934,7 +935,11 @@ test "Scenario: Given a reload-capable daemon then a plain switch applies creden
         defer gpa.free(result.stdout);
         defer gpa.free(result.stderr);
         try expectSuccess(result);
-        try std.testing.expect(std.mem.find(u8, result.stderr, case.fragment) != null);
+        if (case.fragment) |fragment| {
+            try std.testing.expect(std.mem.find(u8, result.stderr, fragment) != null);
+        } else {
+            try std.testing.expectEqualStrings("", result.stderr);
+        }
         const calls = try fake_daemon.read(home_dir, "lifecycle-calls");
         defer gpa.free(calls);
         try std.testing.expectEqualStrings("version\nreload-auth\n", calls);
@@ -979,12 +984,12 @@ test "Scenario: Given no managed executable then daemon restart resolves relativ
             // search path. The control socket still exists, so the switch
             // reports the daemon state as unconfirmed rather than absent —
             // but no lifecycle helper may ever run.
-            try std.testing.expect(std.mem.indexOf(u8, result.stderr, "daemon responsiveness could not be confirmed") != null);
+            try std.testing.expect(std.mem.indexOf(u8, result.stderr, "Could not confirm Codex daemon status") != null);
             try std.testing.expectError(error.FileNotFound, fake_daemon.read(dir, "lifecycle-calls"));
             try std.testing.expectError(error.FileNotFound, dir.openFile("restarted-home", .{}));
             continue;
         }
-        try std.testing.expect(std.mem.find(u8, result.stderr, "daemon restart completed") != null);
+        try std.testing.expectEqualStrings("", result.stderr);
         const calls = try fake_daemon.read(dir, "lifecycle-calls");
         defer gpa.free(calls);
         try std.testing.expectEqualStrings("version\nreload-auth\nversion\nrestart\n", calls);
@@ -1028,7 +1033,7 @@ test "Scenario: Given a non-executable codex first in PATH then daemon restart u
     defer gpa.free(result.stdout);
     defer gpa.free(result.stderr);
     try expectSuccess(result);
-    try std.testing.expect(std.mem.find(u8, result.stderr, "daemon restart completed") != null);
+    try std.testing.expectEqualStrings("", result.stderr);
     const calls = try fake_daemon.read(dir, "lifecycle-calls");
     defer gpa.free(calls);
     try std.testing.expectEqualStrings("version\nreload-auth\nversion\nrestart\n", calls);
@@ -1062,7 +1067,7 @@ test "Scenario: Given absent or indeterminate daemons then switching never start
         try std.testing.expectEqualStrings("switch", parsed.value.object.get("command").?.string);
         try std.testing.expectEqualStrings(if (stale) "unknown" else "not_running", parsed.value.object.get("daemon").?.string);
         if (stale) {
-            try std.testing.expect(std.mem.find(u8, result.stderr, "responsiveness could not be confirmed") != null);
+            try std.testing.expect(std.mem.find(u8, result.stderr, "Could not confirm Codex daemon status") != null);
             const calls = try fake_daemon.read(dir, "lifecycle-calls");
             defer gpa.free(calls);
             try std.testing.expectEqualStrings("version\n", calls);
@@ -3104,7 +3109,7 @@ test "Scenario: Given switch query with multiple matches when running switch the
     try std.testing.expect(std.mem.find(u8, result.stdout, "beta@example.com") != null);
     try std.testing.expect(std.mem.find(u8, result.stdout, "solo@example.com") == null);
     try std.testing.expect(std.mem.find(u8, result.stdout, "Switched to team-b(beta@example.com)") != null);
-    try std.testing.expectEqualStrings(if (builtin.target.os.tag == .windows) "" else "Account files switched successfully; Codex daemon restart completed. Reconnect and verify the selected account.\n", result.stderr);
+    try std.testing.expectEqualStrings("", result.stderr);
 
     const auth_after = try fixtures.readFileAlloc(gpa, active_auth_path);
     defer gpa.free(auth_after);

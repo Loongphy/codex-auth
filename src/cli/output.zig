@@ -12,61 +12,28 @@ const io = @import("io.zig");
 
 const UsageError = types.UsageError;
 
-pub fn printCodexDaemonDiagnostic(home: []const u8, executable: []const u8, outcome: daemon.Outcome) !void {
+pub fn printCodexDaemonDiagnostic(outcome: daemon.Outcome) !void {
+    switch (outcome) {
+        .not_running, .reloaded, .restarted => return,
+        else => {},
+    }
     var stderr: io_util.Stderr = undefined;
     stderr.init();
-    try writeCodexDaemonDiagnosticTo(stderr.out(), home, executable, outcome);
+    try writeCodexDaemonDiagnosticTo(stderr.out(), outcome);
     try stderr.out().flush();
 }
 
-pub fn writeCodexDaemonDiagnosticTo(out: *std.Io.Writer, home: []const u8, executable: []const u8, outcome: daemon.Outcome) !void {
+pub fn writeCodexDaemonDiagnosticTo(out: *std.Io.Writer, outcome: daemon.Outcome) !void {
     switch (outcome) {
-        .not_running => return,
-        .restarted => {
-            try out.writeAll("Account files switched successfully; Codex daemon restart completed. Reconnect and verify the selected account.\n");
-            return;
-        },
-        .reloaded => {
-            try out.writeAll("Account files switched successfully; the running daemon reloaded the new credentials without a restart.\n");
-            return;
-        },
-        .deferred => {
-            try out.writeAll("Account files switched successfully; the daemon deferred the reload until the running turn finishes. Rerun the switch afterwards.\n");
-            return;
-        },
-        .running => try out.writeAll("Account files switched successfully; a running Codex daemon may still use cached credentials.\n"),
-        .unknown => try out.writeAll("Account files switched successfully; daemon responsiveness could not be confirmed. Its account state is unconfirmed.\n"),
-        .reload_failed => try out.writeAll("Account files switched successfully; the running daemon reported an auth reload failure. Its account state is unconfirmed.\n"),
-        .restart_failed => try out.writeAll("Account files switched successfully; the daemon restart failed. The daemon may be stopping or starting; its account state is unconfirmed.\n"),
-        .timed_out => try out.writeAll("Account files switched successfully; daemon restart did not complete within 120 seconds. The daemon may still be stopping or starting; its account state is unconfirmed.\n"),
-        .unsupported => {
-            try out.writeAll("Account files switched successfully; automatic daemon coordination is unsupported on this platform. Check which lifecycle commands your Codex installation supports.\n");
-        },
+        .not_running, .reloaded, .restarted => return,
+        .deferred => try out.writeAll("Codex daemon reload deferred while a turn is running. Run `codex app-server daemon restart` to apply now.\n"),
+        .running => try out.writeAll("Codex daemon is still using the previous credentials; run `codex app-server daemon restart` to apply.\n"),
+        .unknown => try out.writeAll("Could not confirm Codex daemon status.\n"),
+        .reload_failed => try out.writeAll("Codex daemon auth reload failed.\n"),
+        .restart_failed => try out.writeAll("Codex daemon restart failed.\n"),
+        .timed_out => try out.writeAll("Codex daemon restart timed out after 120 seconds.\n"),
+        .unsupported => try out.writeAll("Automatic Codex daemon coordination is unsupported on this platform.\n"),
     }
-    try out.writeAll("Check daemon status before retrying (a version response does not verify account identity):\n  ");
-    try writeDaemonCommandTo(out, home, executable, "version");
-    try out.writeAll("\nIf a restart is needed:\n  ");
-    try writeDaemonCommandTo(out, home, executable, "restart");
-    try out.writeAll("\n");
-}
-
-fn writeDaemonCommandTo(out: *std.Io.Writer, home: []const u8, executable: []const u8, command: []const u8) !void {
-    try out.writeAll(if (builtin.target.os.tag == .windows) "$env:CODEX_HOME = " else "CODEX_HOME=");
-    try writeShellArgumentTo(out, home);
-    try out.writeAll(if (builtin.target.os.tag == .windows) "; & " else " ");
-    try writeShellArgumentTo(out, executable);
-    try out.print(" app-server daemon {s}", .{command});
-}
-
-fn writeShellArgumentTo(out: *std.Io.Writer, arg: []const u8) !void {
-    try out.writeAll("'");
-    var parts = std.mem.splitScalar(u8, arg, '\'');
-    try out.writeAll(parts.first());
-    while (parts.next()) |part| {
-        try out.writeAll(if (builtin.target.os.tag == .windows) "''" else "'\\''");
-        try out.writeAll(part);
-    }
-    try out.writeAll("'");
 }
 
 fn importReportStyle(outcome: registry.ImportOutcome) []const u8 {
