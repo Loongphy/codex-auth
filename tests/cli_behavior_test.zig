@@ -640,18 +640,38 @@ test "Scenario: Given removed or duplicate daemon flags then parser rejects them
     }
 }
 
-test "Scenario: Given daemon timeout then diagnostic distinguishes selected files and quotes recovery commands" {
+test "Scenario: Given not_running reloaded or restarted daemon outcome then diagnostic stays silent" {
     const gpa = std.testing.allocator;
-    var aw: std.Io.Writer.Allocating = .init(gpa);
-    defer aw.deinit();
-    try cli.output.writeCodexDaemonDiagnosticTo(&aw.writer, "/tmp/home's space", "/tmp/bin's space/codex", .timed_out);
-    try std.testing.expect(std.mem.find(u8, aw.written(), "Account files switched successfully") != null);
-    try std.testing.expect(std.mem.find(u8, aw.written(), "120 seconds") != null);
-    try std.testing.expect(std.mem.find(u8, aw.written(), "account state is unconfirmed") != null);
-    try std.testing.expect(std.mem.find(u8, aw.written(), "app-server daemon version") != null);
-    try std.testing.expect(std.mem.find(u8, aw.written(), "app-server daemon restart") != null);
-    const quoted_home = if (builtin.target.os.tag == .windows) "'/tmp/home''s space'" else "'/tmp/home'\\''s space'";
-    try std.testing.expect(std.mem.find(u8, aw.written(), quoted_home) != null);
+    const Outcome = @import("codex_auth").workflows.codex_daemon.Outcome;
+    for ([_]Outcome{ .not_running, .reloaded, .restarted }) |outcome| {
+        var aw: std.Io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        try cli.output.writeCodexDaemonDiagnosticTo(&aw.writer, outcome);
+        try std.testing.expectEqualStrings("", aw.written());
+    }
+}
+
+test "Scenario: Given deferred unapplied or failed daemon outcome then diagnostic is concise and actionable" {
+    const gpa = std.testing.allocator;
+    const Outcome = @import("codex_auth").workflows.codex_daemon.Outcome;
+    const cases = [_]struct { outcome: Outcome, expected: []const u8 }{
+        .{ .outcome = .deferred, .expected = "Codex daemon reload deferred while a turn is running. Run `codex app-server daemon restart` to apply now.\n" },
+        .{ .outcome = .running, .expected = "Codex daemon is still using the previous credentials; run `codex app-server daemon restart` to apply.\n" },
+        .{ .outcome = .unknown, .expected = "Could not confirm Codex daemon status.\n" },
+        .{ .outcome = .reload_failed, .expected = "Codex daemon auth reload failed.\n" },
+        .{ .outcome = .restart_failed, .expected = "Codex daemon restart failed.\n" },
+        .{ .outcome = .timed_out, .expected = "Codex daemon restart timed out after 120 seconds.\n" },
+        .{ .outcome = .unsupported, .expected = "Automatic Codex daemon coordination is unsupported on this platform.\n" },
+    };
+    for (cases) |case| {
+        var aw: std.Io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        try cli.output.writeCodexDaemonDiagnosticTo(&aw.writer, case.outcome);
+        const written = aw.written();
+        try std.testing.expectEqualStrings(case.expected, written);
+        try std.testing.expect(std.mem.find(u8, written, "Account files switched successfully") == null);
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, written, "\n"));
+    }
 }
 
 test "Scenario: Given remove command help when rendering then options explain live API all and target forms" {

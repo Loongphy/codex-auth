@@ -261,7 +261,7 @@ fn activateSelection(
             (if (try daemon.Client.controlEndpointPresent(codex_home)) .unknown else .not_running)
         else
             .unknown;
-        cli.output.printCodexDaemonDiagnostic(codex_home, "codex", outcome) catch {};
+        cli.output.printCodexDaemonDiagnostic(outcome) catch {};
         if (!opts.json) return;
         var result = results.buildSwitchResult(allocator, reg, account_key, outcome) catch |build_err| return printJsonWorkflowError(build_err);
         defer result.deinit(allocator);
@@ -275,7 +275,7 @@ fn activateSelection(
         try client.ensure(daemon.restart_timeout_ms);
     // Best-effort stderr: a closed stderr must not skip JSON emission or
     // replace the restart exit contract with a write error.
-    cli.output.printCodexDaemonDiagnostic(codex_home, client.executable, outcome) catch {};
+    cli.output.printCodexDaemonDiagnostic(outcome) catch {};
     if (opts.json) {
         var result = results.buildSwitchResult(allocator, reg, account_key, outcome) catch |err| return printJsonWorkflowError(err);
         defer result.deinit(allocator);
