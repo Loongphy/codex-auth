@@ -214,6 +214,9 @@ jobs:
     name: Publish Release
     runs-on: ubuntu-latest
     needs: [build-test, release-assets]
+    permissions:
+      contents: write
+      pull-requests: read
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -227,101 +230,24 @@ jobs:
         with:
           script: |
             const fs = require("fs");
-            const cp = require("child_process");
+            const path = require("path");
+            const { pathToFileURL } = require("url");
+
+            const {
+              buildReleaseNotes,
+              pickAssociatedPullRequest,
+              readGitCommits,
+              readGitTags,
+              selectPreviousTag,
+            } = await import(pathToFileURL(path.resolve("scripts/release/release-notes.mjs")).href);
 
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const currentTag = process.env.CURRENT_TAG;
 
-            function parseTag(tag) {
-              const match = /^v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(tag);
-              if (!match) return null;
-              return {
-                tag,
-                major: Number(match[1]),
-                minor: Number(match[2]),
-                patch: Number(match[3]),
-                prerelease: match[4] ?? null,
-              };
-            }
-
-            function compareIdentifiers(a, b) {
-              const aIsNumeric = /^\d+$/.test(a);
-              const bIsNumeric = /^\d+$/.test(b);
-              if (aIsNumeric && bIsNumeric) {
-                return Number(a) - Number(b);
-              }
-              if (aIsNumeric) return -1;
-              if (bIsNumeric) return 1;
-              return a.localeCompare(b);
-            }
-
-            function compareSemver(a, b) {
-              if (a.major !== b.major) return a.major - b.major;
-              if (a.minor !== b.minor) return a.minor - b.minor;
-              if (a.patch !== b.patch) return a.patch - b.patch;
-              if (a.prerelease == null && b.prerelease == null) return 0;
-              if (a.prerelease == null) return 1;
-              if (b.prerelease == null) return -1;
-
-              const aParts = a.prerelease.split(".");
-              const bParts = b.prerelease.split(".");
-              const len = Math.max(aParts.length, bParts.length);
-              for (let i = 0; i < len; i += 1) {
-                const aPart = aParts[i];
-                const bPart = bParts[i];
-                if (aPart == null) return -1;
-                if (bPart == null) return 1;
-                const cmp = compareIdentifiers(aPart, bPart);
-                if (cmp !== 0) return cmp;
-              }
-              return 0;
-            }
-
-            function choosePreviousTag(tags, current) {
-              const olderTags = tags
-                .filter((tag) => tag.tag !== current.tag)
-                .filter((tag) => compareSemver(tag, current) < 0)
-                .sort((a, b) => compareSemver(b, a));
-
-              if (current.prerelease == null) {
-                return olderTags.find((tag) => tag.prerelease == null)?.tag ?? null;
-              }
-
-              const sameCorePrerelease = olderTags.find(
-                (tag) =>
-                  tag.major === current.major &&
-                  tag.minor === current.minor &&
-                  tag.patch === current.patch &&
-                  tag.prerelease != null,
-              );
-              if (sameCorePrerelease) return sameCorePrerelease.tag;
-
-              return olderTags.find((tag) => tag.prerelease == null)?.tag ?? olderTags[0]?.tag ?? null;
-            }
-
-            const allTags = cp
-              .execSync("git tag --sort=-version:refname", { encoding: "utf8" })
-              .split("\n")
-              .map((s) => s.trim())
-              .filter(Boolean);
-
-            const parsedTags = allTags.map(parseTag).filter(Boolean);
-            const parsedCurrentTag = parseTag(currentTag);
-            const previousTag = parsedCurrentTag
-              ? choosePreviousTag(parsedTags, parsedCurrentTag)
-              : allTags.find((t) => t !== currentTag) ?? null;
-
-            // GitHub's generated notes list the newest changes first, link each
-            // entry to its pull request and author, and append the Full
-            // Changelog compare link automatically.
-            const generated = await github.rest.repos.generateReleaseNotes({
-              owner,
-              repo,
-              tag_name: currentTag,
-              ...(previousTag ? { previous_tag_name: previousTag } : {}),
-            });
-            const generatedBody = (generated.data.body ?? "").trim();
+            const allTags = readGitTags();
+            const previousTag = selectPreviousTag(allTags, currentTag);
+            const commits = readGitCommits(previousTag, currentTag);
 
             let tagNotes = "";
             try {
@@ -342,17 +268,25 @@ jobs:
               core.info(`Could not read tag annotation for ${currentTag}: ${error.message}`);
             }
 
-            if (/^release\s+v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/i.test(tagNotes)) {
-              tagNotes = "";
-            }
+            const notes = await buildReleaseNotes({
+              owner,
+              repo,
+              currentTag,
+              previousTag,
+              commits,
+              tagNotes,
+              log: (message) => core.info(message),
+              lookupPullRequest: async (commitSha) => {
+                const { data: prs } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                  owner,
+                  repo,
+                  commit_sha: commitSha,
+                });
+                return pickAssociatedPullRequest(prs, commitSha);
+              },
+            });
 
-            const lines = [];
-            if (tagNotes) {
-              lines.push(tagNotes, "", "---", "");
-            }
-            lines.push(generatedBody || "- No code changes detected.");
-
-            fs.writeFileSync("release-notes.md", lines.join("\n") + "\n");
+            fs.writeFileSync("release-notes.md", notes);
 
       - name: Download build artifacts
         uses: actions/download-artifact@v8
