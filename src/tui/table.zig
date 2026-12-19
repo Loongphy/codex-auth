@@ -24,15 +24,13 @@ const ansi = struct {
 pub fn printAccountsWithUsageOverrides(
     reg: *registry.Registry,
     usage_overrides: ?[]const ?[]const u8,
+    sort_by_reset: bool,
 ) !void {
-    try printAccountsTable(reg, usage_overrides);
-}
-
-fn printAccountsTable(reg: *registry.Registry, usage_overrides: ?[]const ?[]const u8) !void {
     var stdout: io_util.Stdout = undefined;
     stdout.init();
     const out = stdout.out();
-    try writeAccountsTableWithUsageOverrides(out, reg, stdout.color_enabled, usage_overrides);
+    const cols = terminalWidth();
+    try writeAccountsTableForCols(out, reg, stdout.color_enabled, usage_overrides, if (cols == 0) null else cols, sort_by_reset);
     try out.flush();
 }
 
@@ -115,6 +113,17 @@ pub fn writeAccountsTableWithUsageOverridesForCols(
     usage_overrides: ?[]const ?[]const u8,
     term_cols: ?usize,
 ) !void {
+    try writeAccountsTableForCols(out, reg, use_color, usage_overrides, term_cols, false);
+}
+
+fn writeAccountsTableForCols(
+    out: *std.Io.Writer,
+    reg: *registry.Registry,
+    use_color: bool,
+    usage_overrides: ?[]const ?[]const u8,
+    term_cols: ?usize,
+    sort_by_reset: bool,
+) !void {
     // Cell strings and display rows are render-scoped: one arena turns the
     // per-cell page_allocator mmaps (~3700 syscalls on 200 accounts) into a
     // few buffer growths and a single release. The arena grows out of a
@@ -126,7 +135,8 @@ pub fn writeAccountsTableWithUsageOverridesForCols(
     const cell_allocator = arena.allocator();
 
     const now = std.Io.Timestamp.now(app_runtime.io(), .real).toSeconds();
-    var display = try display_rows.buildDisplayRows(cell_allocator, reg, null);
+    const order: display_rows.DisplayOrder = if (sort_by_reset) .{ .reset = now } else .account;
+    var display = try display_rows.buildDisplayRowsWithOrder(cell_allocator, reg, null, order);
     defer display.deinit(cell_allocator);
     const idx_width = cli_rows.indexWidth(display.selectable_row_indices.len);
     const prefix_len: usize = 2 + idx_width + 1;
@@ -216,7 +226,6 @@ pub fn writeAccountsTableWithUsageOverridesForCols(
     try out.writeAll("\n");
     if (use_color) try out.writeAll(ansi.reset);
 
-    var selectable_counter: usize = 0;
     for (display.rows) |row| {
         if (row.account_index) |account_idx| {
             const rec = reg.accounts.items[account_idx];
@@ -247,7 +256,7 @@ pub fn writeAccountsTableWithUsageOverridesForCols(
                 }
             }
             try out.writeAll(if (row.is_active) "* " else "  ");
-            try table_layout.writeIndexAligned(out, selectable_counter + 1, idx_width);
+            try table_layout.writeIndexAligned(out, row.number, idx_width);
             try out.writeAll(" ");
             const row_cells = [_][]const u8{ row.account_cell, plan, plan_expiry, credits_str, reset_credits_str, rate_5h_str, rate_week_str, auth_expiry, last };
             var row_first_visible = true;
@@ -262,7 +271,6 @@ pub fn writeAccountsTableWithUsageOverridesForCols(
             }
             try out.writeAll("\n");
             if (use_color) try out.writeAll(ansi.reset);
-            selectable_counter += 1;
         } else {
             // A group header is one context line for the rows under it, not an
             // ACCOUNT cell: like the live list it indents under the marker

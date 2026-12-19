@@ -37,7 +37,7 @@ pub fn writeHelp(
     try writeCommandSummary(out, use_color, "help <command>", "Show command-specific help");
     try writeCommandSummary(out, use_color, "--version, -V", "Show version");
     try writeCommandSummary(out, use_color, "-", "Switch to the previous active account");
-    try writeCommandSummary(out, use_color, "list [--live] [--active] [--api|--skip-api] [--json]", "List available accounts");
+    try writeCommandSummary(out, use_color, "list [--live|--sort reset] [--active] [--api|--skip-api] [--json]", "List available accounts");
     try writeCommandSummary(out, use_color, "login [--device-auth]", "Login and add the current account");
     try writeCommandSummary(out, use_color, "import", "Import auth files or rebuild registry");
     try writeCommandDetail(out, use_color, "import <path> [--alias <alias>]");
@@ -200,7 +200,7 @@ fn writeUsageLines(out: *std.Io.Writer, topic: HelpTopic) !void {
             try out.writeAll("  codex-auth --help\n");
             try out.writeAll("  codex-auth help <command>\n");
         },
-        .list => try out.writeAll("  codex-auth list [--live] [--active] [--api|--skip-api] [--json]\n"),
+        .list => try out.writeAll("  codex-auth list [--live|--sort reset] [--active] [--api|--skip-api] [--json]\n"),
         .login => {
             try out.writeAll("  codex-auth login\n");
             try out.writeAll("  codex-auth login --device-auth\n");
@@ -278,6 +278,7 @@ fn writeOptionLines(out: *std.Io.Writer, topic: HelpTopic) !void {
     switch (topic) {
         .list => {
             try out.writeAll("  --live       Open a live-updating table.\n");
+            try out.writeAll("  --sort reset List accounts by upcoming quota reset time.\n");
             try out.writeAll("  --active     Refresh only the active account before rendering.\n");
             try out.writeAll("  --api        Load usage and account data from APIs.\n");
             try out.writeAll("  --skip-api   Load usage and account data from local data only (may be inaccurate).\n");
