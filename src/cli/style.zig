@@ -15,6 +15,7 @@ pub const role = struct {
     pub const secondary = ansi.dim;
     pub const status = ansi.cyan;
     pub const heading = ansi.bold ++ ansi.cyan;
+    pub const selection = ansi.bold ++ ansi.cyan;
     pub const success = ansi.green;
     pub const warning = ansi.cyan;
     pub const error_text = ansi.red;

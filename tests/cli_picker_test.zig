@@ -1195,7 +1195,7 @@ test "Scenario: Given an active account when rendering switch list then non-curs
     try std.testing.expect(std.mem.find(u8, output, "[ACTIVE]") == null);
 }
 
-test "Scenario: Given the active account is selected when rendering switch list then the cursor marker wins" {
+test "Scenario: Given the active account is selected when rendering switch list then both markers are shown" {
     const gpa = std.testing.allocator;
     var reg = makeTestRegistry();
     defer reg.deinit(gpa);
@@ -1208,14 +1208,20 @@ test "Scenario: Given the active account is selected when rendering switch list 
     defer rows.deinit(gpa);
 
     var buffer: [2048]u8 = undefined;
-    var writer: std.Io.Writer = .fixed(&buffer);
     const idx_width = @max(@as(usize, 2), indexWidth(rows.selectable_row_indices.len));
-    try renderSwitchList(&writer, &reg, rows.items, idx_width, rows.widths, 0, false);
 
-    const output = writer.buffered();
-    try std.testing.expect(std.mem.find(u8, output, ">  1 active@example.com") != null);
-    try std.testing.expect(std.mem.find(u8, output, "*  1 active@example.com") == null);
-    try std.testing.expect(std.mem.find(u8, output, "[ACTIVE]") == null);
+    for ([_]bool{ false, true }) |use_color| {
+        var writer: std.Io.Writer = .fixed(&buffer);
+        try renderSwitchList(&writer, &reg, rows.items, idx_width, rows.widths, 0, use_color);
+
+        const output = writer.buffered();
+        const expected = if (use_color)
+            "\n" ++ ansi.bold ++ ansi.cyan ++ ">* 1 active@example.com"
+        else
+            "\n>* 1 active@example.com";
+        try std.testing.expect(std.mem.find(u8, output, expected) != null);
+        if (!use_color) try std.testing.expect(std.mem.findScalar(u8, output, 0x1b) == null);
+    }
 }
 
 test "Scenario: Given switch list color output when rendering then header cursor active and primary rows use distinct styles" {
@@ -1239,10 +1245,11 @@ test "Scenario: Given switch list color output when rendering then header cursor
 
     const output = writer.buffered();
     try std.testing.expect(std.mem.find(u8, output, ansi.cyan ++ "     ACCOUNT") != null);
-    try std.testing.expect(std.mem.find(u8, output, ansi.green ++ ">  1 cursor@example.com") != null);
+    try std.testing.expect(std.mem.find(u8, output, ansi.bold ++ ansi.cyan ++ ">  1 cursor@example.com") != null);
     try std.testing.expect(std.mem.find(u8, output, ansi.green ++ "*  2 active@example.com") != null);
-    try std.testing.expect(std.mem.find(u8, output, "   3 normal@example.com") != null);
-    try std.testing.expect(std.mem.find(u8, output, "\x1b[2m   3 normal@example.com") == null);
+    const normal_row = std.mem.find(u8, output, "\n   3 normal@example.com") orelse return error.TestExpectedEqual;
+    try std.testing.expect(std.mem.endsWith(u8, output[0..normal_row], "\x1b[0m"));
+    try std.testing.expect(std.mem.findScalar(u8, output[normal_row..], 0x1b) == null);
 }
 
 test "Scenario: Given an active account when rendering remove list then non-cursor active rows use the list marker" {
@@ -1336,6 +1343,25 @@ test "Scenario: Given remove list color output when rendering then cursor checke
     try std.testing.expect(std.mem.find(u8, output, ansi.green ++ "* [ ]  3 active@example.com") != null);
     try std.testing.expect(std.mem.find(u8, output, "  [ ]  4 normal@example.com") != null);
     try std.testing.expect(std.mem.find(u8, output, "\x1b[2m  [ ]  4 normal@example.com") == null);
+}
+
+test "Scenario: Given the active account has an error when highlighted in the switch list then both markers stay red" {
+    var row = testAccountRow("active-error@example.com", "Team", true);
+    row.has_error = true;
+    var reg = makeTestRegistry();
+    defer reg.deinit(std.testing.allocator);
+
+    var buffer: [2048]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try renderSwitchList(&writer, &reg, &.{row}, 2, .{
+        .email = row.account.len,
+        .plan = 4,
+        .rate_5h = 2,
+        .rate_week = 6,
+        .last = 4,
+    }, 0, true);
+
+    try std.testing.expect(std.mem.find(u8, writer.buffered(), "\n" ++ ansi.red ++ ">* 1 active-error@example.com") != null);
 }
 
 test "Scenario: Given overlapping row states when rendering live lists then color priority is stable" {

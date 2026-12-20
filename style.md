@@ -39,16 +39,11 @@ These rules only cover special interactive states. Shared header, footer, live r
 | UI element | Color |
 | --- | --- |
 | Active row | `green` |
-| Cursor row | `green` |
+| Cursor row | bold `cyan` |
 
-The switch cursor is the row marked with `>`. It is the account that Enter would switch to. The active row is marked with `*`.
+The switch cursor is the row marked with `>`. It is the account that Enter would switch to. The active row is marked with `*`. A row in both states shows both markers, including when colors are disabled.
 
-Priority:
-
-1. Active row: `green`
-2. Cursor row: `green`
-3. Error / unavailable row: `red`
-4. Normal row: default terminal foreground
+Color priority is error or unavailable (red), cursor (bold cyan), active (green), then the terminal's default foreground.
 
 ### remove
 
