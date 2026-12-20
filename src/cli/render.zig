@@ -316,8 +316,9 @@ fn liveAccountCells(row: SwitchRow) [table_layout.live_column_count]table_layout
 // Error stays red under the cursor, same as the live list: the `>` glyph
 // alone marks focus, and hiding the alarm would invite acting on a broken row.
 fn switchRowStyle(row: SwitchRow, is_cursor: bool, is_active: bool) []const u8 {
-    if (row.has_error) return style.ansi.red;
-    if (is_active or is_cursor) return style.ansi.green;
+    if (row.has_error) return style.role.error_text;
+    if (is_cursor) return style.role.selection;
+    if (is_active) return style.role.success;
     return "";
 }
 
@@ -387,7 +388,7 @@ fn writeSwitchRow(
     var prefix_buf: [64]u8 = undefined;
     const prefix = liveTableIndexPrefix(
         &prefix_buf,
-        activeRowMarker(is_cursor, is_active),
+        if (is_cursor and is_active) ">*" else activeRowMarker(is_cursor, is_active),
         displayed_counter.* + 1,
         idx_width,
     );
@@ -542,10 +543,8 @@ pub fn renderListBody(
         @memcpy(number_buf[number_len .. number_len + digits.len], digits);
         number_len += digits.len;
         const number = number_buf[0..number_len];
-        // Style precedence deliberately differs from the marker's: an error row
-        // stays red under the cursor (the glyph already marks the focus, the
-        // alarm must not be hidden), while cursor and active share the green the
-        // switch/remove pickers give both — the glyph, not the color, says which.
+        // Keep errors red under the cursor. Healthy cursor and active rows
+        // share green in the live list and are identified by their markers.
         const row_style: []const u8 = if (row.has_error)
             style.role.error_text
         else if (is_cursor or row.is_active)
