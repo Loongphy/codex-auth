@@ -187,55 +187,98 @@ pub const Client = struct {
         var env = try runtime.currentEnviron().createMap(self.allocator);
         defer env.deinit();
         try env.put("CODEX_HOME", self.codex_home);
-        var child = try std.process.spawn(io, .{
+        var helper: Helper = .{ .child = try std.process.spawn(io, .{
             .argv = &.{ self.executable, "app-server", "daemon", command },
             .environ_map = &env,
             .stdin = .ignore,
             .stdout = .pipe,
             .stderr = .pipe,
             .create_no_window = true,
-        });
-        // Child.kill terminates and reaps only this helper, and is idempotent.
-        defer child.kill(io);
-        var buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
-        var reader: std.Io.File.MultiReader = undefined;
-        reader.init(self.allocator, io, buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
-        defer reader.deinit();
-        // Fill in short chunks so a flipped cancel flag stops a helper that
-        // would otherwise block until the full command deadline.
-        while (true) {
-            if (self.cancelRequested()) return error.Canceled;
-            const step_deadline = std.Io.Clock.Timestamp.now(io, .awake).addDuration(.{
-                .clock = .awake,
-                .raw = .fromMilliseconds(cancel_poll_ms),
-            });
-            const chunk_deadline = if (step_deadline.compare(.lt, deadline)) step_deadline else deadline;
-            reader.fill(64, .{ .deadline = chunk_deadline }) catch |err| switch (err) {
-                error.EndOfStream => break,
-                error.Timeout => {
-                    if (std.Io.Clock.Timestamp.now(io, .awake).compare(.gte, deadline))
-                        return .{ .stdout = try self.allocator.dupe(u8, ""), .stderr = try self.allocator.dupe(u8, ""), .succeeded = false, .timed_out = true };
-                    continue;
-                },
-                else => return err,
-            };
-            if (reader.reader(0).buffered().len > stdout_limit or reader.reader(1).buffered().len > stderr_limit)
-                return error.StreamTooLong;
-        }
-        try reader.checkAnyError();
-        const term = waitForExit(&child, deadline, self.cancel) catch |err| switch (err) {
-            error.Timeout => return .{ .stdout = try self.allocator.dupe(u8, ""), .stderr = try self.allocator.dupe(u8, ""), .succeeded = false, .timed_out = true },
+        }) };
+        defer helper.deinit();
+        const output = self.readOutput(&helper, deadline) catch |err| switch (err) {
+            error.Timeout => return self.timedOutResult(),
+            else => return err,
+        };
+        errdefer output.deinit(self.allocator);
+        const term = helper.wait(deadline, self.cancel) catch |err| switch (err) {
+            error.Timeout => {
+                const result = try self.timedOutResult();
+                output.deinit(self.allocator);
+                return result;
+            },
             else => return err,
         };
         return .{
-            .stdout = try reader.toOwnedSlice(0),
-            .stderr = try reader.toOwnedSlice(1),
+            .stdout = output.stdout,
+            .stderr = output.stderr,
             .succeeded = switch (term) {
                 .exited => |code| code == 0,
                 else => false,
             },
             .timed_out = false,
         };
+    }
+
+    fn timedOutResult(self: *const Client) !Result {
+        return .{
+            .stdout = try self.allocator.dupe(u8, ""),
+            .stderr = try self.allocator.dupe(u8, ""),
+            .succeeded = false,
+            .timed_out = true,
+        };
+    }
+
+    const Output = struct {
+        stdout: []u8,
+        stderr: []u8,
+
+        fn deinit(self: *const Output, allocator: std.mem.Allocator) void {
+            allocator.free(self.stdout);
+            allocator.free(self.stderr);
+        }
+    };
+
+    /// Collects output until both pipes close or the helper itself exits. A
+    /// daemon started by the helper can inherit its pipes and hold them open
+    /// indefinitely, so EOF alone must not decide when the helper is done.
+    /// Pending reads are cancelled on return, before the pipes are closed.
+    fn readOutput(self: *const Client, helper: *Helper, deadline: std.Io.Clock.Timestamp) !Output {
+        const io = runtime.io();
+        var buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
+        var reader: std.Io.File.MultiReader = undefined;
+        reader.init(self.allocator, io, buffer.toStreams(), &.{ helper.child.stdout.?, helper.child.stderr.? });
+        defer reader.deinit();
+        // Set once the helper exits: whatever it wrote is already buffered in
+        // the pipes, so a short final drain is enough to collect it.
+        var drain_deadline: ?std.Io.Clock.Timestamp = null;
+        // Fill in short chunks so a flipped cancel flag or an exited helper is
+        // noticed without waiting for the full command deadline.
+        while (true) {
+            if (self.cancelRequested()) return error.Canceled;
+            const now = std.Io.Clock.Timestamp.now(io, .awake);
+            const step_deadline = now.addDuration(.{ .clock = .awake, .raw = .fromMilliseconds(cancel_poll_ms) });
+            if (drain_deadline) |drain| {
+                if (now.compare(.gte, drain)) break;
+            } else if (try helper.exited()) {
+                drain_deadline = step_deadline;
+            } else if (now.compare(.gte, deadline)) {
+                return error.Timeout;
+            }
+            const limit = drain_deadline orelse deadline;
+            const chunk_deadline = if (step_deadline.compare(.lt, limit)) step_deadline else limit;
+            reader.fill(64, .{ .deadline = chunk_deadline }) catch |err| switch (err) {
+                error.EndOfStream => break,
+                error.Timeout => continue,
+                else => return err,
+            };
+            if (reader.reader(0).buffered().len > stdout_limit or reader.reader(1).buffered().len > stderr_limit)
+                return error.StreamTooLong;
+        }
+        try reader.checkAnyError();
+        const stdout = try reader.toOwnedSlice(0);
+        errdefer self.allocator.free(stdout);
+        return .{ .stdout = stdout, .stderr = try reader.toOwnedSlice(1) };
     }
 };
 
@@ -284,47 +327,89 @@ fn isExecutable(path: []const u8) bool {
     return true;
 }
 
-// Output EOF is not proof of exit. Poll without blocking so a helper that
-// closes its pipes but stays alive is still covered by the same deadline.
 const cancel_poll_ms = 50;
+const exit_poll_ms = 10;
+/// How long a helper may take to honor SIGTERM before it is killed outright.
+const terminate_grace_ms = 500;
 
-fn waitForExit(child: *std.process.Child, deadline: std.Io.Clock.Timestamp, cancel: ?*const std.atomic.Value(bool)) !std.process.Child.Term {
-    const io = runtime.io();
-    while (true) {
+/// One spawned lifecycle command. Only this process is ever signalled; a daemon
+/// it started is left alone.
+const Helper = struct {
+    child: std.process.Child,
+    /// Set once the POSIX helper has been reaped. Its PID may be reused from
+    /// then on, so it must never be signalled or waited for again.
+    term: ?std.process.Child.Term = null,
+
+    /// Checks for exit without blocking and without closing the pipes, which
+    /// may still have reads in flight.
+    fn exited(self: *Helper) !bool {
         if (builtin.target.os.tag == .windows) {
             const windows = std.os.windows;
             const zero: windows.LARGE_INTEGER = 0;
-            switch (windows.ntdll.NtWaitForSingleObject(child.id.?, .FALSE, &zero)) {
-                .WAIT_0 => return try child.wait(io),
-                .TIMEOUT => {},
-                else => return error.ChildWaitFailed,
-            }
-        } else {
-            var raw_status: c_int = 0;
-            const pid = std.c.waitpid(child.id.?, &raw_status, std.c.W.NOHANG);
-            switch (std.posix.errno(pid)) {
-                .SUCCESS => if (pid != 0) {
-                    const status: u32 = @bitCast(raw_status);
-                    // waitpid has reaped our helper. Close its remaining pipes
-                    // and relinquish ownership so deferred kill cannot reuse PID.
-                    if (child.stdout) |file| file.close(io);
-                    if (child.stderr) |file| file.close(io);
-                    child.stdout = null;
-                    child.stderr = null;
-                    child.id = null;
-                    if (std.c.W.IFEXITED(status)) return .{ .exited = std.c.W.EXITSTATUS(status) };
-                    if (std.c.W.IFSIGNALED(status)) return .{ .signal = std.c.W.TERMSIG(status) };
-                    return .{ .unknown = status };
-                },
-                .INTR => {},
-                else => return error.ChildWaitFailed,
-            }
+            return switch (windows.ntdll.NtWaitForSingleObject(self.child.id.?, .FALSE, &zero)) {
+                .WAIT_0 => true,
+                .TIMEOUT => false,
+                else => error.ChildWaitFailed,
+            };
         }
-        if (cancel) |flag| {
-            if (flag.load(.acquire)) return error.Canceled;
+        if (self.term != null) return true;
+        var raw_status: c_int = 0;
+        const pid = std.c.waitpid(self.child.id.?, &raw_status, std.c.W.NOHANG);
+        switch (std.posix.errno(pid)) {
+            .SUCCESS => if (pid == 0) return false,
+            .INTR => return false,
+            else => return error.ChildWaitFailed,
         }
-        if (std.Io.Clock.Timestamp.now(io, .awake).compare(.gte, deadline)) return error.Timeout;
-        const next = std.Io.Clock.Timestamp.now(io, .awake).addDuration(.{ .clock = .awake, .raw = .fromMilliseconds(10) });
-        try (if (next.compare(.lt, deadline)) next else deadline).wait(io);
+        const status: u32 = @bitCast(raw_status);
+        self.term = if (std.c.W.IFEXITED(status))
+            .{ .exited = std.c.W.EXITSTATUS(status) }
+        else if (std.c.W.IFSIGNALED(status))
+            .{ .signal = std.c.W.TERMSIG(status) }
+        else
+            .{ .unknown = status };
+        return true;
     }
-}
+
+    /// Output EOF is not proof of exit. Poll without blocking so a helper that
+    /// closes its pipes but stays alive is still covered by the same deadline.
+    fn wait(self: *Helper, deadline: std.Io.Clock.Timestamp, cancel: ?*const std.atomic.Value(bool)) !std.process.Child.Term {
+        const io = runtime.io();
+        while (!try self.exited()) {
+            if (cancel) |flag| {
+                if (flag.load(.acquire)) return error.Canceled;
+            }
+            const now = std.Io.Clock.Timestamp.now(io, .awake);
+            if (now.compare(.gte, deadline)) return error.Timeout;
+            const next = now.addDuration(.{ .clock = .awake, .raw = .fromMilliseconds(exit_poll_ms) });
+            try (if (next.compare(.lt, deadline)) next else deadline).wait(io);
+        }
+        return self.term orelse try self.child.wait(io);
+    }
+
+    /// Terminates and reaps the helper if it is still running, then closes its
+    /// pipes. Child.kill only sends SIGTERM on POSIX and then waits without a
+    /// limit, so a helper that ignores the signal would block the caller
+    /// forever; escalate to SIGKILL instead.
+    fn deinit(self: *Helper) void {
+        const io = runtime.io();
+        if (builtin.target.os.tag == .windows) return self.child.kill(io);
+        if (self.term == null) {
+            const pid = self.child.id.?;
+            std.posix.kill(pid, .TERM) catch {};
+            const grace = std.Io.Clock.Timestamp.now(io, .awake).addDuration(.{
+                .clock = .awake,
+                .raw = .fromMilliseconds(terminate_grace_ms),
+            });
+            _ = self.wait(grace, null) catch {
+                std.posix.kill(pid, .KILL) catch {};
+                var status: c_int = 0;
+                while (std.posix.errno(std.c.waitpid(pid, &status, 0)) == .INTR) {}
+            };
+        }
+        if (self.child.stdout) |file| file.close(io);
+        if (self.child.stderr) |file| file.close(io);
+        self.child.stdout = null;
+        self.child.stderr = null;
+        self.child.id = null;
+    }
+};
