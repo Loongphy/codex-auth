@@ -283,3 +283,68 @@ test "Scenario: Given a restart helper that stalls with open or closed pipes the
         try std.testing.expectEqual(std.posix.E.CHILD, std.posix.errno(-1));
     }
 }
+
+test "Scenario: Given a helper that ignores termination then the timeout still returns and reaps it" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var tmp = fs.tmpDir(.{});
+    defer tmp.cleanup();
+    // An ignored signal stays ignored across exec. The sleep is finite so a
+    // regression fails the elapsed-time check instead of hanging the suite.
+    try fake.install(tmp.dir, fake.running ++ "trap '' TERM\nprintf '%s' \"$$\" > \"$CODEX_HOME/helper-pid\"\nexec sleep 10\n");
+    const home = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(home);
+    var client = try daemon.Client.init(std.testing.allocator, home);
+    defer client.deinit();
+    const started = std.Io.Timestamp.now(runtime.io(), .awake);
+    try std.testing.expectEqual(daemon.Outcome.timed_out, try client.restart(500));
+    try std.testing.expect(started.untilNow(runtime.io(), .awake).toMilliseconds() < 5_000);
+    const pid_bytes = try fake.read(tmp.dir, "helper-pid");
+    defer std.testing.allocator.free(pid_bytes);
+    const pid = try std.fmt.parseInt(std.posix.pid_t, pid_bytes, 10);
+    try std.testing.expectError(error.ProcessNotFound, std.posix.kill(pid, .CONT));
+}
+
+test "Scenario: Given a helper that exits while its daemon keeps the pipes open then the result does not wait for the daemon" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    const Case = struct { exit_code: []const u8, outcome: daemon.Outcome };
+    for ([_]Case{
+        .{ .exit_code = "0", .outcome = .restarted },
+        .{ .exit_code = "42", .outcome = .restart_failed },
+    }) |case| {
+        var tmp = fs.tmpDir(.{});
+        defer tmp.cleanup();
+        const body = try std.mem.concat(std.testing.allocator, u8, &.{
+            fake.running,
+            "sleep 10 &\nprintf '%s' \"$!\" > \"$CODEX_HOME/daemon-pid\"\nexit ",
+            case.exit_code,
+            "\n",
+        });
+        defer std.testing.allocator.free(body);
+        try fake.install(tmp.dir, body);
+        const home = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+        defer std.testing.allocator.free(home);
+        var client = try daemon.Client.init(std.testing.allocator, home);
+        defer client.deinit();
+        try std.testing.expectEqual(case.outcome, try client.restart(5_000));
+        // The daemon outlives its helper: only the helper may be terminated.
+        const pid_bytes = try fake.read(tmp.dir, "daemon-pid");
+        defer std.testing.allocator.free(pid_bytes);
+        const pid = try std.fmt.parseInt(std.posix.pid_t, pid_bytes, 10);
+        try std.posix.kill(pid, .TERM);
+    }
+}
+
+test "Scenario: Given a probe whose output is followed by an open pipe then the reported status is still read" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var tmp = fs.tmpDir(.{});
+    defer tmp.cleanup();
+    try fake.install(tmp.dir, "sleep 10 &\nprintf '%s' \"$!\" > \"$CODEX_HOME/daemon-pid\"\n" ++ fake.running);
+    const home = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(home);
+    var client = try daemon.Client.init(std.testing.allocator, home);
+    defer client.deinit();
+    try std.testing.expectEqual(daemon.Outcome.running, try client.probe());
+    const pid_bytes = try fake.read(tmp.dir, "daemon-pid");
+    defer std.testing.allocator.free(pid_bytes);
+    try std.posix.kill(try std.fmt.parseInt(std.posix.pid_t, pid_bytes, 10), .TERM);
+}
