@@ -3,6 +3,7 @@ const registry = @import("../registry/root.zig");
 
 pub const DisplayRow = struct {
     account_index: ?usize,
+    number: usize = 0,
     account_cell: []u8,
     depth: u8,
     is_active: bool,
@@ -23,10 +24,24 @@ pub const DisplayRows = struct {
     }
 };
 
+pub const DisplayOrder = union(enum) {
+    account,
+    reset: i64,
+};
+
 pub fn buildDisplayRows(
     allocator: std.mem.Allocator,
     reg: *const registry.Registry,
     account_indices: ?[]const usize,
+) !DisplayRows {
+    return buildDisplayRowsWithOrder(allocator, reg, account_indices, .account);
+}
+
+pub fn buildDisplayRowsWithOrder(
+    allocator: std.mem.Allocator,
+    reg: *const registry.Registry,
+    account_indices: ?[]const usize,
+    order: DisplayOrder,
 ) !DisplayRows {
     const source_len = if (account_indices) |indices| indices.len else reg.accounts.items.len;
     var ordered = try allocator.alloc(usize, source_len);
@@ -57,7 +72,8 @@ pub fn buildDisplayRows(
         // a singleton row carries it in its own cell.
         const grouped = group_indices.len > 1;
 
-        if (grouped) {
+        const show_group = grouped and order == .account;
+        if (show_group) {
             const header_cell = try allocator.dupe(u8, email);
             row_list.append(allocator, .{
                 .account_index = null,
@@ -71,11 +87,16 @@ pub fn buildDisplayRows(
         }
 
         for (group_indices) |account_idx| {
-            const cell = try accountCellAlloc(allocator, reg, group_indices, account_idx);
+            const cell = if (grouped and !show_group) cell: {
+                const label = try accountCellAlloc(allocator, reg, group_indices, account_idx);
+                defer allocator.free(label);
+                break :cell try allocator.print("{s} ({s})", .{ label, email });
+            } else try accountCellAlloc(allocator, reg, group_indices, account_idx);
             row_list.append(allocator, .{
                 .account_index = account_idx,
+                .number = selectable.items.len + 1,
                 .account_cell = cell,
-                .depth = if (grouped) 1 else 0,
+                .depth = if (show_group) 1 else 0,
                 .is_active = isActive(reg, account_idx),
             }) catch |err| {
                 allocator.free(cell);
@@ -85,6 +106,9 @@ pub fn buildDisplayRows(
         }
     }
 
+    if (order == .reset) {
+        std.sort.insertion(DisplayRow, row_list.items, ResetSortContext{ .reg = reg, .now = order.reset }, lessThanByReset);
+    }
     const rows = try row_list.toOwnedSlice(allocator);
     errdefer {
         for (rows) |*row| row.deinit(allocator);
@@ -95,6 +119,31 @@ pub fn buildDisplayRows(
         .rows = rows,
         .selectable_row_indices = try selectable.toOwnedSlice(allocator),
     };
+}
+
+const ResetSortContext = struct {
+    reg: *const registry.Registry,
+    now: i64,
+};
+
+fn lessThanByReset(ctx: ResetSortContext, lhs: DisplayRow, rhs: DisplayRow) bool {
+    const lhs_reset = nextResetAt(ctx.reg.accounts.items[lhs.account_index.?].last_usage, ctx.now);
+    const rhs_reset = nextResetAt(ctx.reg.accounts.items[rhs.account_index.?].last_usage, ctx.now);
+    if (lhs_reset) |left| return if (rhs_reset) |right| left < right else true;
+    return false;
+}
+
+fn nextResetAt(usage: ?registry.RateLimitSnapshot, now: i64) ?i64 {
+    var earliest: ?i64 = null;
+    for ([_]?registry.RateLimitWindow{
+        registry.resolveRateWindow(usage, 300, true),
+        registry.resolveRateWindow(usage, 10080, false),
+    }) |candidate| {
+        const window = candidate orelse continue;
+        const reset = window.resets_at orelse continue;
+        if (reset > now and reset > 0 and (earliest == null or reset < earliest.?)) earliest = reset;
+    }
+    return earliest;
 }
 
 const SortContext = struct {

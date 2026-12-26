@@ -531,7 +531,7 @@ test "Scenario: Given help when rendering then login and command help notes are 
 
     const help = aw.written();
     try std.testing.expect(std.mem.find(u8, help, "Commands:") != null);
-    try std.testing.expect(std.mem.find(u8, help, "list [--live] [--active] [--api|--skip-api] [--json]") != null);
+    try std.testing.expect(std.mem.find(u8, help, "list [--live|--sort reset] [--active] [--api|--skip-api] [--json]") != null);
     try std.testing.expect(std.mem.find(u8, help, "switch [--live] [--api|--skip-api]") != null);
     try std.testing.expect(std.mem.find(u8, help, "alias set <alias|email|display-number|query> <alias>") != null);
     try std.testing.expect(std.mem.find(u8, help, "completion <bash|zsh|fish|pwsh>") != null);
@@ -549,7 +549,7 @@ test "Scenario: Given simple command help when rendering then examples are omitt
     const help = aw.written();
     try std.testing.expect(std.mem.find(u8, help, "codex-auth list") != null);
     try std.testing.expect(std.mem.find(u8, help, "List available accounts.") != null);
-    try std.testing.expect(std.mem.find(u8, help, "Usage:\n  codex-auth list [--live] [--active] [--api|--skip-api] [--json]\n") != null);
+    try std.testing.expect(std.mem.find(u8, help, "Usage:\n  codex-auth list [--live|--sort reset] [--active] [--api|--skip-api] [--json]\n") != null);
     try std.testing.expect(std.mem.find(u8, help, "Options:\n  --live") != null);
     try std.testing.expect(std.mem.find(u8, help, "--active     Refresh only the active account before rendering.") != null);
     try std.testing.expect(std.mem.find(u8, help, "--skip-api   Load usage and account data from local data only (may be inaccurate).") != null);
@@ -2766,4 +2766,49 @@ test "reset summary line matches the documented examples on both platforms" {
     const undated = try cli.output.resetSummaryLineAlloc(gpa, false, 2, null, false);
     defer gpa.free(undated);
     try std.testing.expectEqualStrings("reset credit redeemed \u{00b7} 2 left (no expiry)", undated);
+}
+
+test "list reset sort accepts the joined value offered by completion" {
+    const gpa = std.testing.allocator;
+    const out = try completeResponse(gpa, "/nonexistent", &.{ "list", "--sort=re" });
+    defer gpa.free(out);
+    try std.testing.expect(std.mem.startsWith(u8, out, "--sort=reset\t"));
+
+    var valid = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort=reset", "--json" });
+    defer cli.commands.freeParseResult(gpa, &valid);
+    try std.testing.expect(valid == .command);
+    try std.testing.expect(valid.command.list.sort_by_reset);
+    try std.testing.expect(valid.command.list.json);
+
+    var empty = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort=", "reset" });
+    defer cli.commands.freeParseResult(gpa, &empty);
+    try expectUsageError(empty, .list, "requires the value");
+
+    var mixed = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort", "reset", "--sort=reset" });
+    defer cli.commands.freeParseResult(gpa, &mixed);
+    try expectUsageError(mixed, .list, "duplicate");
+}
+
+test "list reset sort accepts JSON and rejects invalid combinations" {
+    const gpa = std.testing.allocator;
+    var valid = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort", "reset", "--json" });
+    defer cli.commands.freeParseResult(gpa, &valid);
+    try std.testing.expect(valid.command.list.sort_by_reset);
+    try std.testing.expect(valid.command.list.json);
+
+    var missing = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort" });
+    defer cli.commands.freeParseResult(gpa, &missing);
+    try expectUsageError(missing, .list, "requires the value");
+
+    var unknown = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort", "unknown" });
+    defer cli.commands.freeParseResult(gpa, &unknown);
+    try expectUsageError(unknown, .list, "requires the value");
+
+    var live = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--live", "--sort", "reset" });
+    defer cli.commands.freeParseResult(gpa, &live);
+    try expectUsageError(live, .list, "cannot be combined");
+
+    var duplicate = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort", "reset", "--sort", "reset" });
+    defer cli.commands.freeParseResult(gpa, &duplicate);
+    try expectUsageError(duplicate, .list, "duplicate");
 }

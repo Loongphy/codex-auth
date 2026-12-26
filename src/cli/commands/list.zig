@@ -9,8 +9,19 @@ pub fn parse(allocator: std.mem.Allocator, args: []const [:0]const u8) !types.Pa
     }
 
     var opts: types.ListOptions = .{};
-    for (args) |raw_arg| {
-        const arg = std.mem.sliceTo(raw_arg, 0);
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = std.mem.sliceTo(args[i], 0);
+        const inline_sort = common.inlineFlagValue(arg, "--sort");
+        if (std.mem.eql(u8, arg, "--sort") or inline_sort != null) {
+            if (opts.sort_by_reset) return common.usageErrorResultWithJson(allocator, .list, json_requested, "duplicate `--sort` for `list`.", .{});
+            if (inline_sort == null) i += 1;
+            if (i == args.len or !std.mem.eql(u8, inline_sort orelse args[i], "reset")) {
+                return common.usageErrorResultWithJson(allocator, .list, json_requested, "`--sort` requires the value `reset` for `list`.", .{});
+            }
+            opts.sort_by_reset = true;
+            continue;
+        }
         if (std.mem.eql(u8, arg, "--live")) {
             if (opts.live) return common.usageErrorResultWithJson(allocator, .list, json_requested, "duplicate `--live` for `list`.", .{});
             opts.live = true;
@@ -48,6 +59,9 @@ pub fn parse(allocator: std.mem.Allocator, args: []const [:0]const u8) !types.Pa
     }
     if (opts.live and opts.json) {
         return common.usageErrorResultWithJson(allocator, .list, true, "`--live` cannot be combined with `--json`.", .{});
+    }
+    if (opts.live and opts.sort_by_reset) {
+        return common.usageErrorResultWithJson(allocator, .list, json_requested, "`--sort` cannot be combined with `--live`.", .{});
     }
     return .{ .command = .{ .list = opts } };
 }

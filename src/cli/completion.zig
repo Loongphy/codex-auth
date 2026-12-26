@@ -303,7 +303,8 @@ const global_cands = [_]Cand{
 };
 
 const list_flags = [_]FlagSpec{
-    .{ .name = "--live", .desc = "Open a live-updating table", .conflicts = &.{"--json"} },
+    .{ .name = "--live", .desc = "Open a live-updating table", .conflicts = &.{ "--json", "--sort" } },
+    .{ .name = "--sort", .desc = "List accounts by upcoming quota reset time", .value = .choices, .choices = &.{"reset"}, .conflicts = &.{"--live"} },
     .{ .name = "--active", .desc = "Refresh only the active account before rendering" },
     .{ .name = "--api", .desc = "Load usage and account data from APIs", .conflicts = &.{"--skip-api"} },
     .{ .name = "--skip-api", .desc = "Load usage and account data from local data only", .conflicts = &.{"--api"} },

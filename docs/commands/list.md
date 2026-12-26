@@ -9,6 +9,7 @@ codex-auth list --live
 codex-auth list --api
 codex-auth list --skip-api
 codex-auth list --json
+codex-auth list --sort reset
 ```
 
 ## Behavior
@@ -17,6 +18,8 @@ codex-auth list --json
 - Syncs the current `auth.json` into the registry before rendering when the current auth file is parseable.
 - Shows selectable row numbers using the same ordering as `switch` and `remove`.
 - Groups rows by email when the same email owns multiple account snapshots.
+- `--sort reset` orders accounts by the earliest upcoming reset of either displayed usage window, based on the available usage snapshot. Accounts with no upcoming reset follow the dated rows. Ties keep the default order.
+- Reset-sorted tables show the email on each row so accounts can be interleaved across email groups. Table and JSON numbers keep their default meaning for `switch` and `remove`. The option works with `--json` and is incompatible with `--live`.
 - Non-live output shows `ACCOUNT`, `PLAN`, `PLAN EXP`, `CREDITS`, `RESETS`, `5H`, `WEEKLY`, `TOKEN EXPIRE`, and `LAST`.
   The deferred `PLAN EXP`, `LAST`, and `TOKEN EXPIRE` columns appear only when the terminal is wide enough, in that order.
 

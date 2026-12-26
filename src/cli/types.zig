@@ -8,6 +8,7 @@ pub const ListOptions = struct {
     live: bool = false,
     api_mode: ApiMode = .default,
     active_only: bool = false,
+    sort_by_reset: bool = false,
     json: bool = false,
 };
 pub const LoginOptions = struct {

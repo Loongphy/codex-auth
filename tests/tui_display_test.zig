@@ -285,3 +285,59 @@ test "Scenario: Given a grouped apikey account with an account name when buildin
     try std.testing.expectEqualStrings("MMM", rows.rows[1].account_cell);
     try std.testing.expectEqualStrings("sk-zzzaa***bbcc", rows.rows[2].account_cell);
 }
+
+test "list reset sort keeps account numbers while ordering upcoming resets" {
+    const gpa = std.testing.allocator;
+    var reg = makeRegistry();
+    defer reg.deinit(gpa);
+
+    try appendAccount(gpa, &reg, "user-a::acct-a", "a@example.com", "late", .plus);
+    try appendAccount(gpa, &reg, "user-a::acct-b", "a@example.com", "soon", .business);
+    try appendAccount(gpa, &reg, "user-b::acct-c", "b@example.com", "tie", .plus);
+    try appendAccount(gpa, &reg, "user-c::acct-d", "c@example.com", "missing", .plus);
+    try appendAccount(gpa, &reg, "user-d::acct-e", "d@example.com", "elapsed", .plus);
+    reg.accounts.items[0].last_usage = .{
+        .primary = .{ .used_percent = 50, .window_minutes = 300, .resets_at = 200 },
+        .secondary = null,
+        .credits = null,
+        .plan_type = null,
+    };
+    reg.accounts.items[1].last_usage = .{
+        .primary = .{ .used_percent = 40, .window_minutes = 300, .resets_at = 300 },
+        .secondary = .{ .used_percent = 60, .window_minutes = 10080, .resets_at = 120 },
+        .credits = null,
+        .plan_type = null,
+    };
+    reg.accounts.items[2].last_usage = .{
+        .primary = .{ .used_percent = 90, .window_minutes = 10080, .resets_at = 120 },
+        .secondary = null,
+        .credits = null,
+        .plan_type = null,
+    };
+    reg.accounts.items[4].last_usage = .{
+        .primary = .{ .used_percent = 80, .window_minutes = 300, .resets_at = 100 },
+        .secondary = null,
+        .credits = null,
+        .plan_type = null,
+    };
+
+    var display = try display_rows.buildDisplayRowsWithOrder(gpa, &reg, null, .{ .reset = 100 });
+    defer display.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 5), display.rows.len);
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1, 2, 3, 4 }, display.selectable_row_indices);
+    for (display.rows, [_]usize{ 2, 3, 1, 4, 5 }) |row, expected_number| {
+        try std.testing.expectEqual(expected_number, row.number);
+        try std.testing.expectEqual(@as(u8, 0), row.depth);
+    }
+    try std.testing.expectEqualStrings("soon (a@example.com)", display.rows[0].account_cell);
+    try std.testing.expectEqualStrings("late (a@example.com)", display.rows[2].account_cell);
+
+    const results = @import("codex_auth").workflows.results;
+    var result = try results.buildListResultWithOrder(gpa, &reg, null, .{ .reset = 100 });
+    defer result.deinit(gpa);
+    try std.testing.expectEqual(display.rows.len, result.accounts.len);
+    for (result.accounts, display.rows) |account, row| {
+        try std.testing.expectEqual(row.number, account.number);
+        try std.testing.expectEqualStrings(reg.accounts.items[row.account_index.?].account_key, account.account_key);
+    }
+}

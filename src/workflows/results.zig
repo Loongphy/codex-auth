@@ -180,10 +180,19 @@ pub fn buildListResult(
     reg: *const registry.Registry,
     usage_state: ?*const usage_refresh.ForegroundUsageRefreshState,
 ) !ListResult {
+    return buildListResultWithOrder(allocator, reg, usage_state, .account);
+}
+
+pub fn buildListResultWithOrder(
+    allocator: std.mem.Allocator,
+    reg: *const registry.Registry,
+    usage_state: ?*const usage_refresh.ForegroundUsageRefreshState,
+    order: display_rows.DisplayOrder,
+) !ListResult {
     const active_account_key = try dupeOptional(allocator, reg.active_account_key);
     errdefer if (active_account_key) |account_key| allocator.free(account_key);
 
-    const accounts = try buildAccountViewsForIndices(allocator, reg, usage_state, null);
+    const accounts = try buildAccountViewsWithOrder(allocator, reg, usage_state, null, order);
     errdefer deinitAccountViews(allocator, accounts);
 
     const warnings = try buildUsageWarnings(allocator, reg, usage_state);
@@ -244,7 +253,17 @@ pub fn buildAccountViewsForIndices(
     usage_state: ?*const usage_refresh.ForegroundUsageRefreshState,
     account_indices: ?[]const usize,
 ) ![]AccountView {
-    var display = try display_rows.buildDisplayRows(allocator, reg, null);
+    return buildAccountViewsWithOrder(allocator, reg, usage_state, account_indices, .account);
+}
+
+fn buildAccountViewsWithOrder(
+    allocator: std.mem.Allocator,
+    reg: *const registry.Registry,
+    usage_state: ?*const usage_refresh.ForegroundUsageRefreshState,
+    account_indices: ?[]const usize,
+    order: display_rows.DisplayOrder,
+) ![]AccountView {
+    var display = try display_rows.buildDisplayRowsWithOrder(allocator, reg, null, order);
     defer display.deinit(allocator);
 
     var accounts = std.ArrayList(AccountView).empty;
@@ -253,14 +272,12 @@ pub fn buildAccountViewsForIndices(
         accounts.deinit(allocator);
     }
 
-    var number: usize = 0;
     for (display.rows) |row| {
         const account_idx = row.account_index orelse continue;
-        number += 1;
         if (!includesIndex(account_indices, account_idx)) continue;
 
         const outcome = usageOutcomeForIndex(usage_state, account_idx);
-        const view = try buildAccountView(allocator, reg, account_idx, number, outcome);
+        const view = try buildAccountView(allocator, reg, account_idx, row.number, outcome);
         try accounts.append(allocator, view);
     }
 

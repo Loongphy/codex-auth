@@ -2,6 +2,7 @@ const std = @import("std");
 const app_runtime = @import("../core/runtime.zig");
 const cli = @import("../cli/root.zig");
 const format = @import("../tui/table.zig");
+const display_rows = @import("../tui/display.zig");
 const registry = @import("../registry/root.zig");
 const transport_mod = @import("../api/transport.zig");
 const usage_api = @import("../api/usage.zig");
@@ -88,13 +89,17 @@ pub fn handleList(allocator: std.mem.Allocator, transport: transport_mod.Transpo
 
     var computed = try computeListState(allocator, codex_home, opts);
     defer computed.deinit(allocator);
-    try format.printAccountsWithUsageOverrides(&computed.reg, computed.usage_state.usage_overrides);
+    try format.printAccountsWithUsageOverrides(&computed.reg, computed.usage_state.usage_overrides, opts.sort_by_reset);
 }
 
 pub fn computeList(allocator: std.mem.Allocator, codex_home: []const u8, opts: cli.types.ListOptions) !results.ListResult {
     var computed = try computeListState(allocator, codex_home, opts);
     defer computed.deinit(allocator);
-    return try results.buildListResult(allocator, &computed.reg, &computed.usage_state);
+    const order: display_rows.DisplayOrder = if (opts.sort_by_reset)
+        .{ .reset = std.Io.Timestamp.now(app_runtime.io(), .real).toSeconds() }
+    else
+        .account;
+    return try results.buildListResultWithOrder(allocator, &computed.reg, &computed.usage_state, order);
 }
 
 fn computeListState(allocator: std.mem.Allocator, codex_home: []const u8, opts: cli.types.ListOptions) !ListComputation {
