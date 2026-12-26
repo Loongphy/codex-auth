@@ -12,13 +12,14 @@ pub fn parse(allocator: std.mem.Allocator, args: []const [:0]const u8) !types.Pa
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = std.mem.sliceTo(args[i], 0);
-        if (std.mem.eql(u8, arg, "--sort")) {
+        const inline_sort = common.inlineFlagValue(arg, "--sort");
+        if (std.mem.eql(u8, arg, "--sort") or inline_sort != null) {
             if (opts.sort_by_reset) return common.usageErrorResultWithJson(allocator, .list, json_requested, "duplicate `--sort` for `list`.", .{});
-            if (i + 1 == args.len or !std.mem.eql(u8, args[i + 1], "reset")) {
+            if (inline_sort == null) i += 1;
+            if (i == args.len or !std.mem.eql(u8, inline_sort orelse args[i], "reset")) {
                 return common.usageErrorResultWithJson(allocator, .list, json_requested, "`--sort` requires the value `reset` for `list`.", .{});
             }
             opts.sort_by_reset = true;
-            i += 1;
             continue;
         }
         if (std.mem.eql(u8, arg, "--live")) {

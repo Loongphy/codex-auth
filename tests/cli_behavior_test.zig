@@ -2768,6 +2768,27 @@ test "reset summary line matches the documented examples on both platforms" {
     try std.testing.expectEqualStrings("reset credit redeemed \u{00b7} 2 left (no expiry)", undated);
 }
 
+test "list reset sort accepts the joined value offered by completion" {
+    const gpa = std.testing.allocator;
+    const out = try completeResponse(gpa, "/nonexistent", &.{ "list", "--sort=re" });
+    defer gpa.free(out);
+    try std.testing.expect(std.mem.startsWith(u8, out, "--sort=reset\t"));
+
+    var valid = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort=reset", "--json" });
+    defer cli.commands.freeParseResult(gpa, &valid);
+    try std.testing.expect(valid == .command);
+    try std.testing.expect(valid.command.list.sort_by_reset);
+    try std.testing.expect(valid.command.list.json);
+
+    var empty = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort=", "reset" });
+    defer cli.commands.freeParseResult(gpa, &empty);
+    try expectUsageError(empty, .list, "requires the value");
+
+    var mixed = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort", "reset", "--sort=reset" });
+    defer cli.commands.freeParseResult(gpa, &mixed);
+    try expectUsageError(mixed, .list, "duplicate");
+}
+
 test "list reset sort accepts JSON and rejects invalid combinations" {
     const gpa = std.testing.allocator;
     var valid = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort", "reset", "--json" });
